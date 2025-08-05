@@ -362,3 +362,96 @@
     err-not-found
   )
 )
+
+(define-map freelancer-reputation
+  { freelancer: principal }
+  {
+    total-projects: uint,
+    completed-projects: uint,
+    total-earned: uint,
+    total-milestones: uint,
+    on-time-milestones: uint,
+    average-rating: uint,
+    last-updated: uint
+  }
+)
+
+(define-map project-ratings
+  { project-id: uint }
+  {
+    employer-rating: (optional uint),
+    feedback: (optional (string-ascii 200)),
+    rated-at: (optional uint)
+  }
+)
+
+(define-public (rate-freelancer (project-id uint) (rating uint) (feedback (string-ascii 200)))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+      (existing-rating (map-get? project-ratings { project-id: project-id }))
+    )
+    (asserts! (is-eq tx-sender (get employer project)) err-unauthorized)
+    (asserts! (is-eq (get status project) "completed") err-project-not-active)
+    (asserts! (<= rating u5) err-invalid-amount)
+    (asserts! (>= rating u1) err-invalid-amount)
+    (asserts! (is-none (get employer-rating (default-to { employer-rating: none, feedback: none, rated-at: none } existing-rating))) err-project-exists)
+    
+    (map-set project-ratings
+      { project-id: project-id }
+      {
+        employer-rating: (some rating),
+        feedback: (some feedback),
+        rated-at: (some stacks-block-height)
+      }
+    )
+    
+    (let
+      (
+        (freelancer (get freelancer project))
+        (current-rep (default-to 
+          { total-projects: u0, completed-projects: u0, total-earned: u0, total-milestones: u0, on-time-milestones: u0, average-rating: u0, last-updated: u0 }
+          (map-get? freelancer-reputation { freelancer: freelancer })))
+        (new-total-projects (+ (get total-projects current-rep) u1))
+        (current-total-rating (* (get average-rating current-rep) (get total-projects current-rep)))
+        (new-average-rating (if (> new-total-projects u0) (/ (+ current-total-rating rating) new-total-projects) u0))
+      )
+      (map-set freelancer-reputation
+        { freelancer: freelancer }
+        (merge current-rep {
+          total-projects: new-total-projects,
+          average-rating: new-average-rating,
+          last-updated: stacks-block-height
+        })
+      )
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-freelancer-reputation (freelancer principal))
+  (map-get? freelancer-reputation { freelancer: freelancer })
+)
+
+(define-read-only (get-project-rating (project-id uint))
+  (map-get? project-ratings { project-id: project-id })
+)
+
+(define-read-only (calculate-reputation-score (freelancer principal))
+  (match (map-get? freelancer-reputation { freelancer: freelancer })
+    reputation (ok {
+      completion-rate: (if (> (get total-projects reputation) u0) (/ (* (get completed-projects reputation) u100) (get total-projects reputation)) u0),
+      on-time-rate: (if (> (get total-milestones reputation) u0) (/ (* (get on-time-milestones reputation) u100) (get total-milestones reputation)) u0),
+      average-rating: (get average-rating reputation),
+      total-earned: (get total-earned reputation),
+      project-count: (get completed-projects reputation),
+      reputation-score: (+ 
+        (/ (* (get average-rating reputation) u20) u1)
+        (if (> (get total-projects reputation) u0) (/ (* (get completed-projects reputation) u100) (get total-projects reputation)) u0)
+        (if (> (get total-milestones reputation) u0) (/ (* (get on-time-milestones reputation) u80) (get total-milestones reputation)) u0)
+      )
+    })
+    err-not-found
+  )
+)
