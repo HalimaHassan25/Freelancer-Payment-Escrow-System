@@ -13,6 +13,13 @@
 (define-constant err-deadline-passed (err u110))
 (define-constant err-invalid-penalty (err u111))
 
+(define-constant err-dispute-exists (err u112))
+(define-constant err-dispute-not-found (err u113))
+(define-constant err-not-arbitrator (err u114))
+(define-constant err-dispute-resolved (err u115))
+(define-constant err-invalid-resolution (err u116))
+
+
 (define-data-var project-counter uint u0)
 
 (define-map projects
@@ -454,4 +461,138 @@
     })
     err-not-found
   )
+)
+
+
+(define-map disputes
+  { project-id: uint }
+  {
+    raised-by: principal,
+    arbitrator: (optional principal),
+    reason: (string-ascii 200),
+    employer-evidence: (optional (string-ascii 200)),
+    freelancer-evidence: (optional (string-ascii 200)),
+    resolution: (optional (string-ascii 200)),
+    resolution-type: (optional (string-ascii 20)),
+    arbitration-fee: uint,
+    status: (string-ascii 20),
+    created-at: uint,
+    resolved-at: (optional uint)
+  }
+)
+
+(define-map arbitrators
+  { arbitrator: principal }
+  {
+    total-cases: uint,
+    successful-resolutions: uint,
+    arbitration-fee: uint,
+    active: bool
+  }
+)
+
+(define-public (register-arbitrator (arbitration-fee uint))
+  (begin
+    (asserts! (> arbitration-fee u0) err-invalid-amount)
+    (map-set arbitrators
+      { arbitrator: tx-sender }
+      {
+        total-cases: u0,
+        successful-resolutions: u0,
+        arbitration-fee: arbitration-fee,
+        active: true
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (raise-dispute (project-id uint) (reason (string-ascii 200)))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+      (existing-dispute (map-get? disputes { project-id: project-id }))
+    )
+    (asserts! (is-none existing-dispute) err-dispute-exists)
+    (asserts! (is-eq (get status project) "active") err-project-not-active)
+    (asserts! (or (is-eq tx-sender (get employer project)) (is-eq tx-sender (get freelancer project))) err-unauthorized)
+    
+    (map-set disputes
+      { project-id: project-id }
+      {
+        raised-by: tx-sender,
+        arbitrator: none,
+        reason: reason,
+        employer-evidence: none,
+        freelancer-evidence: none,
+        resolution: none,
+        resolution-type: none,
+        arbitration-fee: u0,
+        status: "pending",
+        created-at: stacks-block-height,
+        resolved-at: none
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (assign-arbitrator (project-id uint) (arbitrator principal))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes { project-id: project-id }) err-dispute-not-found))
+      (arbitrator-info (unwrap! (map-get? arbitrators { arbitrator: arbitrator }) err-not-found))
+    )
+    (asserts! (is-eq (get status dispute) "pending") err-dispute-resolved)
+    (asserts! (get active arbitrator-info) err-unauthorized)
+    
+    (map-set disputes
+      { project-id: project-id }
+      (merge dispute {
+        arbitrator: (some arbitrator),
+        arbitration-fee: (get arbitration-fee arbitrator-info),
+        status: "arbitration"
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-public (resolve-dispute (project-id uint) (resolution-type (string-ascii 20)) (resolution (string-ascii 200)))
+  (let
+    (
+      (dispute (unwrap! (map-get? disputes { project-id: project-id }) err-dispute-not-found))
+      (arbitrator-address (unwrap! (get arbitrator dispute) err-not-arbitrator))
+      (arbitrator-info (unwrap! (map-get? arbitrators { arbitrator: arbitrator-address }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender arbitrator-address) err-not-arbitrator)
+    (asserts! (is-eq (get status dispute) "arbitration") err-dispute-resolved)
+    
+    (map-set disputes
+      { project-id: project-id }
+      (merge dispute {
+        resolution: (some resolution),
+        resolution-type: (some resolution-type),
+        status: "resolved",
+        resolved-at: (some stacks-block-height)
+      })
+    )
+    
+    (map-set arbitrators
+      { arbitrator: arbitrator-address }
+      (merge arbitrator-info {
+        total-cases: (+ (get total-cases arbitrator-info) u1),
+        successful-resolutions: (+ (get successful-resolutions arbitrator-info) u1)
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-read-only (get-dispute (project-id uint))
+  (map-get? disputes { project-id: project-id })
+)
+
+(define-read-only (get-arbitrator (arbitrator principal))
+  (map-get? arbitrators { arbitrator: arbitrator })
 )
