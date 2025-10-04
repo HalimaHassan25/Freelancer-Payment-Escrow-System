@@ -19,6 +19,10 @@
 (define-constant err-dispute-resolved (err u115))
 (define-constant err-invalid-resolution (err u116))
 
+(define-constant err-invalid-buffer (err u117))
+(define-constant err-buffer-exceeded (err u118))
+(define-constant err-milestone-not-approved (err u119))
+
 
 (define-data-var project-counter uint u0)
 
@@ -595,4 +599,82 @@
 
 (define-read-only (get-arbitrator (arbitrator principal))
   (map-get? arbitrators { arbitrator: arbitrator })
+)
+
+(define-map withdrawal-buffers
+  { project-id: uint }
+  {
+    buffer-percentage: uint,
+    total-withdrawn: uint,
+    locked-until-completion: uint
+  }
+)
+
+(define-map milestone-withdrawals
+  { project-id: uint, milestone-id: uint }
+  { withdrawn-amount: uint }
+)
+
+(define-public (set-withdrawal-buffer (project-id uint) (buffer-percentage uint))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender (get employer project)) err-unauthorized)
+    (asserts! (is-eq (get status project) "active") err-project-not-active)
+    (asserts! (<= buffer-percentage u100) err-invalid-buffer)
+    
+    (map-set withdrawal-buffers
+      { project-id: project-id }
+      {
+        buffer-percentage: buffer-percentage,
+        total-withdrawn: u0,
+        locked-until-completion: u0
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (withdraw-from-milestone (project-id uint) (milestone-id uint) (amount uint))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+      (milestone (unwrap! (map-get? milestones { project-id: project-id, milestone-id: milestone-id }) err-not-found))
+      (buffer-config (unwrap! (map-get? withdrawal-buffers { project-id: project-id }) err-not-found))
+      (milestone-amount (get amount milestone))
+      (buffer-amount (/ (* milestone-amount (get buffer-percentage buffer-config)) u100))
+      (withdrawable-amount (- milestone-amount buffer-amount))
+      (previous-withdrawal (default-to { withdrawn-amount: u0 } (map-get? milestone-withdrawals { project-id: project-id, milestone-id: milestone-id })))
+      (total-withdrawn-from-milestone (+ (get withdrawn-amount previous-withdrawal) amount))
+    )
+    (asserts! (is-eq tx-sender (get freelancer project)) err-unauthorized)
+    (asserts! (get approved milestone) err-milestone-not-approved)
+    (asserts! (<= total-withdrawn-from-milestone withdrawable-amount) err-buffer-exceeded)
+    
+    (try! (as-contract (stx-transfer? amount tx-sender (get freelancer project))))
+    
+    (map-set milestone-withdrawals
+      { project-id: project-id, milestone-id: milestone-id }
+      { withdrawn-amount: total-withdrawn-from-milestone }
+    )
+    
+    (map-set withdrawal-buffers
+      { project-id: project-id }
+      (merge buffer-config {
+        total-withdrawn: (+ (get total-withdrawn buffer-config) amount),
+        locked-until-completion: (+ (get locked-until-completion buffer-config) buffer-amount)
+      })
+    )
+    
+    (ok { withdrawn: amount, remaining-withdrawable: (- withdrawable-amount total-withdrawn-from-milestone) })
+  )
+)
+
+(define-read-only (get-withdrawal-buffer (project-id uint))
+  (map-get? withdrawal-buffers { project-id: project-id })
+)
+
+(define-read-only (get-milestone-withdrawal (project-id uint) (milestone-id uint))
+  (map-get? milestone-withdrawals { project-id: project-id, milestone-id: milestone-id })
 )
