@@ -23,6 +23,11 @@
 (define-constant err-buffer-exceeded (err u118))
 (define-constant err-milestone-not-approved (err u119))
 
+(define-constant err-amendment-exists (err u120))
+(define-constant err-amendment-not-found (err u121))
+(define-constant err-amendment-not-pending (err u122))
+(define-constant err-milestone-in-use (err u123))
+
 
 (define-data-var project-counter uint u0)
 
@@ -677,4 +682,96 @@
 
 (define-read-only (get-milestone-withdrawal (project-id uint) (milestone-id uint))
   (map-get? milestone-withdrawals { project-id: project-id, milestone-id: milestone-id })
+)
+
+(define-map milestone-amendments
+  { project-id: uint, milestone-id: uint, amendment-id: uint }
+  {
+    proposed-by: principal,
+    new-description: (string-ascii 200),
+    new-amount: uint,
+    old-amount: uint,
+    status: (string-ascii 20),
+    proposed-at: uint,
+    resolved-at: (optional uint)
+  }
+)
+
+(define-map amendment-counters
+  { project-id: uint, milestone-id: uint }
+  { count: uint }
+)
+
+(define-public (propose-milestone-amendment (project-id uint) (milestone-id uint) (new-description (string-ascii 200)) (new-amount uint))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+      (milestone (unwrap! (map-get? milestones { project-id: project-id, milestone-id: milestone-id }) err-not-found))
+      (current-counter (default-to { count: u0 } (map-get? amendment-counters { project-id: project-id, milestone-id: milestone-id })))
+      (amendment-id (+ (get count current-counter) u1))
+    )
+    (asserts! (is-eq (get status project) "active") err-project-not-active)
+    (asserts! (not (get completed milestone)) err-milestone-completed)
+    (asserts! (or (is-eq tx-sender (get employer project)) (is-eq tx-sender (get freelancer project))) err-unauthorized)
+    (asserts! (> new-amount u0) err-invalid-amount)
+    
+    (map-set milestone-amendments
+      { project-id: project-id, milestone-id: milestone-id, amendment-id: amendment-id }
+      {
+        proposed-by: tx-sender,
+        new-description: new-description,
+        new-amount: new-amount,
+        old-amount: (get amount milestone),
+        status: "pending",
+        proposed-at: stacks-block-height,
+        resolved-at: none
+      }
+    )
+    
+    (map-set amendment-counters
+      { project-id: project-id, milestone-id: milestone-id }
+      { count: amendment-id }
+    )
+    
+    (ok amendment-id)
+  )
+)
+
+(define-public (approve-amendment (project-id uint) (milestone-id uint) (amendment-id uint))
+  (let
+    (
+      (project (unwrap! (map-get? projects { project-id: project-id }) err-not-found))
+      (milestone (unwrap! (map-get? milestones { project-id: project-id, milestone-id: milestone-id }) err-not-found))
+      (amendment (unwrap! (map-get? milestone-amendments { project-id: project-id, milestone-id: milestone-id, amendment-id: amendment-id }) err-amendment-not-found))
+    )
+    (asserts! (is-eq (get status amendment) "pending") err-amendment-not-pending)
+    (asserts! (not (is-eq tx-sender (get proposed-by amendment))) err-unauthorized)
+    (asserts! (or (is-eq tx-sender (get employer project)) (is-eq tx-sender (get freelancer project))) err-unauthorized)
+    
+    (map-set milestones
+      { project-id: project-id, milestone-id: milestone-id }
+      (merge milestone {
+        description: (get new-description amendment),
+        amount: (get new-amount amendment)
+      })
+    )
+    
+    (map-set milestone-amendments
+      { project-id: project-id, milestone-id: milestone-id, amendment-id: amendment-id }
+      (merge amendment {
+        status: "approved",
+        resolved-at: (some stacks-block-height)
+      })
+    )
+    
+    (ok true)
+  )
+)
+
+(define-read-only (get-milestone-amendment (project-id uint) (milestone-id uint) (amendment-id uint))
+  (map-get? milestone-amendments { project-id: project-id, milestone-id: milestone-id, amendment-id: amendment-id })
+)
+
+(define-read-only (get-amendment-count (project-id uint) (milestone-id uint))
+  (map-get? amendment-counters { project-id: project-id, milestone-id: milestone-id })
 )
